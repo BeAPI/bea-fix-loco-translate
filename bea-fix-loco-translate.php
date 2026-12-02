@@ -1,9 +1,9 @@
 <?php
 /*
 Plugin Name: BEA - Loco Translate Enhancements
-Version: 1.2.1
+Version: 1.3.0
 Plugin URI: https://github.com/BeAPI/bea-fix-loco-translate
-Description: Includes mu-plugins translation sources, allows language creation with DISALLOW_FILE_MODS, and prevents stale Loco plugin cache.
+Description: Includes mu-plugins translation sources, allows language creation with DISALLOW_FILE_MODS, prevents stale Loco plugin cache, and allows saving translations when the content directory is outside ABSPATH.
 Author: Be API
 Author URI: https://beapi.fr
 Contributors: Maxime Culea
@@ -45,6 +45,7 @@ class BEA_Fix_Loco_Translate {
 		add_filter( 'loco_plugins_data', array( $this, 'support_mu_plugins_folder' ) );
 		add_action( 'admin_head', array( $this, 'delete_useless_cache' ) );
 		add_action( 'plugins_loaded', array( $this, 'force_disallow_file_mods' ) );
+		add_action( 'loco_settings', array( $this, 'allow_content_dir_outside_abspath' ) );
 	}
 
 	/**
@@ -112,6 +113,78 @@ class BEA_Fix_Loco_Translate {
 			/** WP 4.8 and older fallback. */
 			define( 'LOCO_TEST', true );
 			add_filter( 'loco_constant_DISALLOW_FILE_MODS', '__return_false' );
+		}
+	}
+
+	/**
+	 * Allow Loco Translate to read and write the content directory when it sits outside ABSPATH.
+	 *
+	 * Since Loco Translate 2.8.9, the "fs_basedir" (read ceiling) and "fs_writedir" (write jail)
+	 * settings resolve relative paths against ABSPATH. Their defaults ('' for ABSPATH and 'wp-content')
+	 * do not cover Bedrock or wp-skeleton layouts, where WordPress core lives in wp/ and the content
+	 * directory is a sibling of it: every save fails with "Write access to ... is disallowed by the
+	 * plugin settings". These settings are stored per site, so they are forced here with absolute
+	 * paths instead of being configured on each site of a network.
+	 *
+	 * Writes are limited to WP_LANG_DIR, which holds the system and custom Loco Translate locations.
+	 * Standard layouts, where the content directory is inside ABSPATH, are left untouched.
+	 *
+	 * @param Loco_data_Settings $settings Loco Translate settings, modified in place.
+	 *
+	 * @since 1.3.0
+	 */
+	public function allow_content_dir_outside_abspath( $settings ) {
+		if ( ! $settings instanceof Loco_data_Settings || ! function_exists( 'loco_plugin_version' ) ) {
+			return;
+		}
+
+		if ( version_compare( loco_plugin_version(), '2.8.9', '<' ) ) {
+			return;
+		}
+
+		$abspath     = trailingslashit( wp_normalize_path( ABSPATH ) );
+		$content_dir = trailingslashit( wp_normalize_path( WP_CONTENT_DIR ) );
+		if ( 0 === strpos( $content_dir, $abspath ) ) {
+			// Loco Translate defaults already cover a content directory located inside ABSPATH.
+			return;
+		}
+
+		/**
+		 * Filter the filesystem paths forced in the Loco Translate settings.
+		 *
+		 * An empty or missing entry keeps the value stored in the site settings.
+		 * Return an empty array to opt out entirely.
+		 *
+		 * @since 1.3.0
+		 *
+		 * @param array $paths {
+		 *     Absolute directory paths.
+		 *
+		 *     @type string[] $fs_basedir  Directories Loco Translate may read, and write within.
+		 *     @type string[] $fs_writedir Directories Loco Translate may write to.
+		 * }
+		 * @param Loco_data_Settings $settings Loco Translate settings.
+		 */
+		$paths = apply_filters(
+			'bea_fix_loco_translate_filesystem_paths',
+			array(
+				'fs_basedir'  => array( ABSPATH, WP_CONTENT_DIR ),
+				'fs_writedir' => array( WP_LANG_DIR ),
+			),
+			$settings
+		);
+
+		if ( ! is_array( $paths ) ) {
+			return;
+		}
+
+		foreach ( array( 'fs_basedir', 'fs_writedir' ) as $setting ) {
+			if ( empty( $paths[ $setting ] ) || ! is_array( $paths[ $setting ] ) ) {
+				continue;
+			}
+
+			// Loco Translate expects a line break separated list.
+			$settings->$setting = implode( "\n", array_map( 'untrailingslashit', $paths[ $setting ] ) );
 		}
 	}
 }
